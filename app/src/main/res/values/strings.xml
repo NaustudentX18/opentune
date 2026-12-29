@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OpenTune</string>
+    <string name="rec_title">OpenTune</string>
+    <string name="rec_start">Record</string>
+    <string name="rec_stop">Stop</string>
+    <string name="mix_title">Mixer</string>
+    <string name="master_title">Mastering</string>
+    <string name="export_title">Export</string>
+    <string name="projects_title">Projects</string>
+    <string name="export_wav">Export WAV</string>
+    <string name="export_mp3">Export MP3</string>
+    <string name="export_m4a">Export M4A</string>
+</resources>
