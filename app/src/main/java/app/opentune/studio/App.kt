@@ -32,7 +32,10 @@ object SessionState {
 
     private var scanned = false
 
-    /** Populate [takes] from the app's files dir (cold-start recovery). */
+    /**
+     * Populate [takes] from the app's files dir (cold-start recovery),
+     * then restore the last-open selection if its file still exists.
+     */
     fun scanExisting(context: Context) {
         if (scanned) return
         scanned = true
@@ -41,5 +44,28 @@ object SessionState {
             ?.sortedBy { it.name }
             ?.forEach { takes.add(it) }
         selected = takes.firstOrNull()
+        restoreLastSelection(context)
+    }
+
+    /** Remember the currently selected take across cold starts. */
+    fun persistSelection(context: Context) {
+        val sel = selected
+        if (sel == null) return
+        try {
+            val prefs = context.getSharedPreferences("opentune", Context.MODE_PRIVATE)
+            prefs.edit().putString("last_selection", sel.absolutePath).apply()
+        } catch (_: Exception) {
+            // Best-effort: a missing pref just means no restore on next launch.
+        }
+    }
+
+    private fun restoreLastSelection(context: Context) {
+        try {
+            val prefs = context.getSharedPreferences("opentune", Context.MODE_PRIVATE)
+            val path = prefs.getString("last_selection", null) ?: return
+            val f = File(path)
+            if (f.isFile) selected = f
+        } catch (_: Exception) {
+        }
     }
 }

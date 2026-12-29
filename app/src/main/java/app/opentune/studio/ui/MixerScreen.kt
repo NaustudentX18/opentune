@@ -2,17 +2,22 @@ package app.opentune.studio.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +46,7 @@ import java.io.File
  * Mixer: list of takes, per-track effect-chain editor, mix render, and
  * stem export (B1). The mix is the "current session output" other screens consume.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MixerScreen() {
     val context = LocalContext.current
@@ -49,6 +55,7 @@ fun MixerScreen() {
     var takes by remember { mutableStateOf(SessionState.takes.toList()) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var renamingFile by remember { mutableStateOf<File?>(null) }
     LaunchedEffect(Unit) { takes = SessionState.takes.toList() }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -68,13 +75,33 @@ fun MixerScreen() {
                     )
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(f.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        Text(f.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Button(onClick = { engine.play(f) }) { Text("Play") }
                             OutlinedButton(onClick = {
                                 SessionState.selected = f
+                                SessionState.persistSelection(context)
                                 status = "Selected: ${f.name}"
                             }) { Text(if (isSelected) "Selected" else "Select") }
+                            OutlinedButton(onClick = {
+                                // Delete this take: remove from state and from disk.
+                                try {
+                                    if (f.exists()) f.delete()
+                                    SessionState.takes.remove(f)
+                                    if (SessionState.selected == f) {
+                                        SessionState.selected = SessionState.takes.firstOrNull()
+                                        SessionState.persistSelection(context)
+                                    }
+                                    takes = SessionState.takes.toList()
+                                    status = "Deleted: ${f.name}"
+                                } catch (e: Exception) {
+                                    status = "Delete failed: ${e.message}"
+                                }
+                            }) { Text("Delete") }
+                            OutlinedButton(onClick = { renamingFile = f }) { Text("Rename") }
                         }
                         EffectChainEditor(file = f, onChanged = { status = "Chain edited for ${f.name}" })
                     }
@@ -125,6 +152,62 @@ fun MixerScreen() {
         }) { Text("Export stems") }
 
         if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium)
+    }
+
+    renamingFile?.let { f ->
+        var newName by remember(f) { mutableStateOf(f.nameWithoutExtension) }
+        AlertDialog(
+            onDismissRequest = { renamingFile = null },
+            title = { Text("Rename take") },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    label = { Text("Name") }
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val trimmed = newName.trim()
+                    when {
+                        trimmed.isEmpty() -> {
+                            status = "Name cannot be empty"
+                        }
+                        trimmed == f.nameWithoutExtension -> {
+                            status = "Name unchanged"
+                            renamingFile = null
+                        }
+                        else -> {
+                            val newFile = File(f.parentFile, "$trimmed.wav")
+                            val ok = f.renameTo(newFile)
+                            android.widget.Toast.makeText(
+                                context,
+                                if (ok) "Renamed to ${newFile.name}"
+                                else "Rename failed: ${f.absolutePath}",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                            android.util.Log.d("OpenTune", "rename $f -> $newFile ok=$ok")
+                            if (ok) {
+                                val idx = SessionState.takes.indexOf(f)
+                                if (idx >= 0) SessionState.takes[idx] = newFile
+                                if (SessionState.selected == f) {
+                                    SessionState.selected = newFile
+                                    SessionState.persistSelection(context)
+                                }
+                                takes = SessionState.takes.toList()
+                                status = "Renamed to ${newFile.name}"
+                            } else {
+                                status = "Rename failed: ${f.absolutePath}"
+                            }
+                            renamingFile = null
+                        }
+                    }
+                }) { Text("Rename") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { renamingFile = null }) { Text("Cancel") }
+            }
+        )
     }
 }
 

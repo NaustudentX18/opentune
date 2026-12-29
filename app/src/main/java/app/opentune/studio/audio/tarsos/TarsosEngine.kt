@@ -245,7 +245,10 @@ class TarsosEngine : app.opentune.studio.audio.core.AudioEngine {
         }
 
         fun compress(samples: List<Short>, c: Effect.Compressor): List<Short> {
-            val thresholdLin = 10.0.pow(c.thresholdDb / 20.0)
+            // Threshold is dBFS relative to full scale; the envelope is in raw
+            // sample units, so scale the threshold to match (was a unit bug:
+            // comparing sample-unit envelope against a 0..1 threshold).
+            val thresholdLin = 10.0.pow(c.thresholdDb / 20.0) * 32767.0
             val attackCoef = exp(-1.0 / (c.attackMs * 0.001 * 44100))
             val releaseCoef = exp(-1.0 / (c.releaseMs * 0.001 * 44100))
             var envelope = 0.0
@@ -253,7 +256,9 @@ class TarsosEngine : app.opentune.studio.audio.core.AudioEngine {
                 val x = abs(s.toDouble())
                 envelope = if (x > envelope) x else envelope * releaseCoef + x * (1 - releaseCoef)
                 val gain = if (envelope > thresholdLin) thresholdLin / envelope else 1.0
-                val ratioGain = 1.0 + (gain - 1.0) / c.ratio
+                // Standard compressor gain law: ratio 1 → transparent,
+                // ratio → ∞ → output pinned at threshold.
+                val ratioGain = 1.0 + (gain - 1.0) * (1.0 - 1.0 / c.ratio.coerceAtLeast(1.0))
                 val y = s.toDouble() * ratioGain
                 y.coerceIn(-32768.0, 32767.0).toInt().toShort()
             }
@@ -289,7 +294,9 @@ class TarsosEngine : app.opentune.studio.audio.core.AudioEngine {
         }
 
         fun limit(samples: List<Short>, ceilingDb: Double): List<Short> {
-            val ceiling = 10.0.pow(ceilingDb / 20.0) * 32767.0
+            // 16-bit full scale is 32768 (asymmetric: -32768..32767), so a
+            // 0 dB ceiling must not clip -32768.
+            val ceiling = 10.0.pow(ceilingDb / 20.0) * 32768.0
             return samples.map { s ->
                 val v = s.toDouble()
                 if (abs(v) > ceiling) ceiling * (v / abs(v)) else v
@@ -316,11 +323,79 @@ class TarsosEngine : app.opentune.studio.audio.core.AudioEngine {
                 // data chunk
                 os.write("data".toByteArray())
                 os.write(intLE(dataBytes))
-                val bb = ByteBuffer.allocate(dataBytes).order(ByteOrder.LITTLE_ENDIAN)
-                for (s in samples) bb.putShort(s)
-                os.write(bb.array())
+                // Write PCM in chunks to avoid one huge allocation on long takes.
+                val chunkSamples = 64 * 1024
+                var i = 0
+                while (i < samples.size) {
+                    val n = minOf(chunkSamples, samples.size - i)
+                    val bb = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN)
+                    for (j in 0 until n) bb.putShort(samples[i + j])
+                    os.write(bb.array())
+                    i += n
+                }
             }
         }
+
+        /** Byte offset of the data chunk's PCM payload, without reading it all. */
+        fun wavDataOffset(file: File): Long {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                var pos = 12L
+                while (pos + 8 <= raf.length()) {
+                    raf.seek(pos)
+                    val header = ByteArray(8)
+                    raf.readFully(header)
+                    val chunkId = String(header, 0, 4, Charsets.US_ASCII)
+                    val size = leIntAt(header, 4)
+                    if (chunkId == "data") return pos + 8
+                    pos += 8 + size + (size and 1)
+                }
+                throw IllegalArgumentException("WAV has no data chunk: ${file.name}")
+            }
+        }
+
+        /** Byte length of the data chunk's PCM payload. */
+        fun wavDataLength(file: File): Int {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                var pos = 12L
+                while (pos + 8 <= raf.length()) {
+                    raf.seek(pos)
+                    val header = ByteArray(8)
+                    raf.readFully(header)
+                    val chunkId = String(header, 0, 4, Charsets.US_ASCII)
+                    val size = leIntAt(header, 4)
+                    if (chunkId == "data") return size
+                    pos += 8 + size + (size and 1)
+                }
+                throw IllegalArgumentException("WAV has no data chunk: ${file.name}")
+            }
+        }
+
+        /** Sample rate from the fmt chunk, without reading the PCM payload. */
+        fun wavSampleRate(file: File): Int {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                var pos = 12L
+                while (pos + 8 <= raf.length()) {
+                    raf.seek(pos)
+                    val header = ByteArray(8)
+                    raf.readFully(header)
+                    val chunkId = String(header, 0, 4, Charsets.US_ASCII)
+                    val size = leIntAt(header, 4)
+                    if (chunkId == "fmt ") {
+                        // fmt payload: audioFormat(2) channels(2) sampleRate(4) ...
+                        raf.seek(pos + 8 + 4)
+                        val rateBytes = ByteArray(4)
+                        raf.readFully(rateBytes)
+                        return leIntAt(rateBytes, 0)
+                    }
+                    pos += 8 + size + (size and 1)
+                }
+                throw IllegalArgumentException("WAV has no fmt chunk: ${file.name}")
+            }
+        }
+
+        private fun leIntAt(b: ByteArray, off: Int): Int =
+            (b[off].toInt() and 0xff) or (b[off + 1].toInt() and 0xff shl 8) or
+                    (b[off + 2].toInt() and 0xff shl 16) or (b[off + 3].toInt() and 0xff shl 24)
 
         /**
          * Minimal WAV parser: 16-bit PCM only, chunk-walking. Accepts both

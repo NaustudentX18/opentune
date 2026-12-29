@@ -12,6 +12,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,6 +45,15 @@ fun ProjectsScreen() {
         val dir = File(context.filesDir, "projects")
         projects.clear()
         if (dir.exists()) dir.listFiles()?.filter { it.extension == "json" }?.sortedByDescending { it.lastModified() }?.forEach { projects.add(it) }
+    }
+    fun deleteProject(f: File) {
+        try {
+            if (f.exists()) f.delete()
+            refresh()
+            status = "Deleted project: ${f.name}"
+        } catch (e: Exception) {
+            status = "Delete failed: ${e.message}"
+        }
     }
     LaunchedEffect(Unit) { refresh() }
 
@@ -79,15 +90,21 @@ fun ProjectsScreen() {
                             scope.launch {
                                 try {
                                     val project = withContext(Dispatchers.IO) { ProjectStore.load(f) }
+                                    val existing = project.tracks.map { File(it.sourceFile) }.filter { it.isFile }
+                                    val missing = project.tracks.size - existing.size
                                     SessionState.takes.clear()
-                                    SessionState.takes.addAll(project.tracks.map { File(it.sourceFile) })
+                                    SessionState.takes.addAll(existing)
                                     SessionState.selected = SessionState.takes.firstOrNull()
-                                    status = "Loaded: ${project.name} (${project.tracks.size} tracks)"
+                                    SessionState.persistSelection(context)
+                                    status = if (missing > 0)
+                                        "Loaded: ${project.name} (${"${project.tracks.size - missing}"} tracks, $missing missing)"
+                                    else "Loaded: ${project.name} (${project.tracks.size} tracks)"
                                 } catch (e: Exception) {
                                     status = "Load failed: ${e.message}"
                                 }
                             }
                         }) { Text("Load") }
+                        OutlinedButton(onClick = { deleteProject(f) }) { Text("Delete") }
                     }
                 }
             }

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -83,6 +84,7 @@ fun ExportScreen() {
                 exportAs("audio/mp4", "m4a")
             }) { Text("Export M4A") }
         }
+        if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         Text("MP3 needs a third-party encoder; M4A (AAC) is the compressed export here.", style = MaterialTheme.typography.bodySmall)
         if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium)
     }

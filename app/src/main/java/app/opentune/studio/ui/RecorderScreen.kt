@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -80,6 +81,7 @@ fun RecorderScreen() {
                 SessionState.takes.add(out)
                 takes.add(out)
                 SessionState.selected = out
+                SessionState.persistSelection(context)
                 status = "Saved: ${out.name}"
                 isRecording = false
             }
@@ -105,8 +107,23 @@ fun RecorderScreen() {
                         }
                         Button(onClick = {
                             SessionState.selected = f
+                            SessionState.persistSelection(context)
                             status = "Selected: ${f.name}"
                         }) { Text(if (SessionState.selected == f) "Selected" else "Select") }
+                        OutlinedButton(onClick = {
+                            try {
+                                if (f.exists()) f.delete()
+                                SessionState.takes.remove(f)
+                                takes.remove(f)
+                                if (SessionState.selected == f) {
+                                    SessionState.selected = SessionState.takes.firstOrNull()
+                                    SessionState.persistSelection(context)
+                                }
+                                status = "Deleted: ${f.name}"
+                            } catch (e: Exception) {
+                                status = "Delete failed: ${e.message}"
+                            }
+                        }) { Text("Delete") }
                     }
                 }
             }
