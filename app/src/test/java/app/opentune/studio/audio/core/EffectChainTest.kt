@@ -1,5 +1,8 @@
 package app.opentune.studio.audio.core
 
+import app.opentune.studio.project.Project
+import app.opentune.studio.project.ProjectStore
+import app.opentune.studio.project.ProjectTrack
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 
@@ -29,5 +32,43 @@ class EffectChainTest {
         val c = Effect.Compressor(-12.0, 4.0, 10.0, 100.0)
         assertThat(c.thresholdDb).isEqualTo(-12.0)
         assertThat(c.ratio).isEqualTo(4.0)
+    }
+
+    @Test
+    fun `project round-trips through JSON`() {
+        val project = Project(
+            "my session",
+            listOf(
+                ProjectTrack("take1.wav", "/data/take1.wav", EffectChain(listOf(Effect.PitchShift(2.5), Effect.Reverb(0.4f, 1.2f)))),
+                ProjectTrack("take2.wav", "/data/take2.wav", EffectChain(listOf(Effect.Compressor(-18.0, 3.0, 5.0, 80.0), Effect.Limiter(-1.5)))),
+                ProjectTrack("take3.wav", "/data/take3.wav", EffectChain(listOf(Effect.TimeStretch(0.8), Effect.Equalizer(listOf(3.0, -2.0), listOf(200.0, 4000.0), listOf(0.707, 1.0)))))
+            )
+        )
+        val tmp = java.io.File.createTempFile("project", ".json")
+        try {
+            ProjectStore.save(project, tmp)
+            val loaded = ProjectStore.load(tmp)
+            assertThat(loaded.name).isEqualTo("my session")
+            assertThat(loaded.tracks).hasSize(3)
+            assertThat(loaded.tracks[0].chain.effects).containsExactly(Effect.PitchShift(2.5), Effect.Reverb(0.4f, 1.2f)).inOrder()
+            assertThat(loaded.tracks[1].chain.effects).containsExactly(Effect.Compressor(-18.0, 3.0, 5.0, 80.0), Effect.Limiter(-1.5)).inOrder()
+            assertThat(loaded.tracks[2].chain.effects).containsExactly(Effect.TimeStretch(0.8), Effect.Equalizer(listOf(3.0, -2.0), listOf(200.0, 4000.0), listOf(0.707, 1.0))).inOrder()
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun `empty project round-trips`() {
+        val project = Project("empty", emptyList())
+        val tmp = java.io.File.createTempFile("project", ".json")
+        try {
+            ProjectStore.save(project, tmp)
+            val loaded = ProjectStore.load(tmp)
+            assertThat(loaded.name).isEqualTo("empty")
+            assertThat(loaded.tracks).isEmpty()
+        } finally {
+            tmp.delete()
+        }
     }
 }

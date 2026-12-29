@@ -16,6 +16,12 @@ interface AudioEngine {
     /** Stop capture and return the recorded PCM as a file in [outDir]. */
     fun stopRecording(outDir: File): File
 
+    /** Begin playing back the audio file. Replaces any in-flight playback. */
+    fun play(file: File)
+
+    /** Stop playback, if any. Idempotent. */
+    fun stopPlayback()
+
     /**
      * Apply [effect] chain to the PCM samples in [input] and write the
      * processed audio to [output]. Pure function over buffers; the engine

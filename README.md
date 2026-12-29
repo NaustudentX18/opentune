@@ -37,7 +37,7 @@ OpenTune is a multitrack music studio for Android that gives you everything Band
 - **Multitrack recording** — unlimited simultaneous tracks
 - **Effects chain** — pitch shift, time stretch, reverb, compressor, parametric EQ, limiter — all free
 - **Mastering** — studio-grade mastering chain, no membership needed
-- **Export** — WAV, MP3, and M4A formats
+- **Export** — WAV and M4A (AAC) formats
 - **Project save/load** — JSON project files, your work stays yours
 - **No internet required** — core studio works fully offline
 
@@ -45,7 +45,7 @@ OpenTune is a multitrack music studio for Android that gives you everything Band
 
 | Recorder | Mixer | Mastering | Export | Projects |
 |---|---|---|---|---|
-| ![Recorder](docs/screenshots/recorder.png) | ![Mixer](docs/screenshots/mixer.png) | ![Mastering](docs/screenshots/mastering.png) | ![Export](docs/screenshots/export.png) | ![Projects](docs/screenshots/projects.png) |
+| ![Recorder](docs/screenshots/01-recorder.png) | ![Mixer](docs/screenshots/02-mixer.png) | ![Mastering](docs/screenshots/03-mastering.png) | ![Export](docs/screenshots/04-export.png) | ![Projects](docs/screenshots/05-projects.png) |
 
 ## Installation
 
@@ -81,6 +81,18 @@ echo "sdk.dir=/path/to/your/Android/Sdk" > local.properties
 
 The debug APK will be at `app/build/outputs/apk/debug/app-debug.apk`.
 
+## Changelog
+
+### v0.2.0
+- Playback: AudioTrack-based play/stop for recorded takes
+- Export: WAV and M4A (AAC) via MediaCodec; share sheet integration
+- Mixer: per-track effects chain editor (pitch, reverb, compressor, limiter) with apply-in-place
+- Mastering: compressor/limiter/output-gain chain
+- Projects: JSON save/load with load-restore
+- Stem export: per-track WAV + M4A stems
+- FileProvider-based sharing
+- Unit tests for effects chain and project round-trips
+
 ## Architecture
 
 ```
@@ -88,7 +100,7 @@ app/src/main/java/app/opentune/studio/
 ├── audio/
 │   ├── core/           # Pure Kotlin interfaces — the engine swap boundary
 │   └── tarsos/         # TarsosDSP implementation (AudioRecord, DSP chain)
-├── export/             # WAV/MP3/M4A encoders
+├── export/             # WAV/M4A encoders
 ├── project/            # Project save/load (JSON)
 └── ui/                 # Jetpack Compose screens
 ```

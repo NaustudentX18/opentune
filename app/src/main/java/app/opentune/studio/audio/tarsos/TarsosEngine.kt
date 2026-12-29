@@ -103,14 +103,92 @@ class TarsosEngine : app.opentune.studio.audio.core.AudioEngine {
         writeWav(output, mixed.toList(), rate, 1)
     }
 
+    private var audioTrack: AudioTrack? = null
+    @Volatile
+    private var playbackThread: Thread? = null
+
+    override fun play(file: File) {
+        stopPlayback()
+        val (samples, rate) = readWav(file)
+        val minBuf = AudioTrack.getMinBufferSize(
+            rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
+        )
+        val track = AudioTrack(
+            android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build(),
+            android.media.AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .setSampleRate(rate)
+                .build(),
+            maxOf(minBuf, samples.size * 2),
+            android.media.AudioTrack.MODE_STREAM,
+            android.media.AudioManager.AUDIO_SESSION_ID_GENERATE
+        )
+        audioTrack = track
+        track.play()
+        isPlaying = true
+        val t = Thread {
+            try {
+                var i = 0
+                while (i < samples.size) {
+                    val chunk = min(4096, samples.size - i)
+                    val buf = ShortArray(chunk)
+                    for (j in 0 until chunk) buf[j] = samples[i + j]
+                    val n = track.write(buf, 0, chunk)
+                    if (n <= 0) break
+                    i += n
+                }
+            } finally {
+                isPlaying = false
+            }
+        }.also { it.isDaemon = true; it.name = "opentune-play" }
+        playbackThread = t
+        t.start()
+    }
+
+    override fun stopPlayback() {
+        isPlaying = false
+        audioTrack?.let { tr ->
+            try { tr.stop() } catch (_: IllegalStateException) {}
+        }
+        audioTrack?.release()
+        audioTrack = null
+        playbackThread?.join(200)
+        playbackThread = null
+    }
+
     override fun release() {
         isRecording = false
         audioRecord?.stop(); audioRecord?.release(); audioRecord = null
+        stopPlayback()
     }
 
     // --- DSP primitives (pure JVM, testable) ---
 
     companion object {
+        /**
+         * Apply [chain] to [file] in place: read, process, write back.
+         * The UI and stem export call this so effects are heard on playback.
+         */
+        fun applyEffectsTo(file: File, chain: EffectChain) {
+            val (samples, rate) = readWav(file)
+            var current = samples
+            for (e in chain.effects) {
+                current = when (e) {
+                    is Effect.PitchShift -> pitchShift(current, rate, e.semitones)
+                    is Effect.TimeStretch -> timeStretch(current, e.factor)
+                    is Effect.Reverb -> reverb(current, rate, e.wet, e.decaySeconds)
+                    is Effect.Compressor -> compress(current, e)
+                    is Effect.Equalizer -> equalize(current, rate, e)
+                    is Effect.Limiter -> limit(current, e.ceilingDb)
+                }
+            }
+            writeWav(file, current, rate, 1)
+        }
+
         fun pitchShift(samples: List<Short>, rate: Int, semitones: Double): List<Short> {
             if (semitones == 0.0 || samples.isEmpty()) return samples
             // Resample-based pitch shift: stretch time by 2^(s/12), then resample back.
@@ -244,30 +322,46 @@ class TarsosEngine : app.opentune.studio.audio.core.AudioEngine {
             }
         }
 
+        /**
+         * Minimal WAV parser: 16-bit PCM only, chunk-walking. Accepts both
+         * the standard 4-byte LE int and the canonical RIFF forms.
+         */
         fun readWav(file: File): Pair<List<Short>, Int> {
             val bytes = FileInputStream(file).use { it.readBytes() }
-            // Minimal WAV parser: find "data" chunk, assume 16-bit PCM.
-            val dataIdx = indexOf(bytes, "data".toByteArray())
-            require(dataIdx >= 0) { "Not a WAV file: ${file.name}" }
-            val dataLen = ((bytes[dataIdx + 4].toInt() and 0xff) or
-                    (bytes[dataIdx + 5].toInt() and 0xff shl 8) or
-                    (bytes[dataIdx + 6].toInt() and 0xff shl 16) or
-                    (bytes[dataIdx + 7].toInt() and 0xff shl 24))
-            val samples = mutableListOf<Short>()
-            var i = dataIdx + 8
-            val end = min(i + dataLen, bytes.size)
-            while (i + 1 < end) {
-                samples.add(((bytes[i].toInt() and 0xff) or (bytes[i + 1].toInt() and 0xff shl 8)).toShort())
-                i += 2
+            require(bytes.size >= 12 &&
+                bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+                bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte()) { "Not a WAV file: ${file.name}" }
+            var rate = 44100
+            var channels = 1
+            var i = 12
+            var dataStart = -1
+            var dataLen = 0
+            while (i + 8 <= bytes.size) {
+                val chunkId = String(bytes, i, 4, Charsets.US_ASCII)
+                val size = ((bytes[i + 4].toInt() and 0xff) or
+                        (bytes[i + 5].toInt() and 0xff shl 8) or
+                        (bytes[i + 6].toInt() and 0xff shl 16) or
+                        (bytes[i + 7].toInt() and 0xff shl 24))
+                when (chunkId) {
+                    "fmt " -> if (i + 8 + 16 <= bytes.size) {
+                        channels = bytes[i + 10].toInt() and 0xff
+                        rate = (bytes[i + 16].toInt() and 0xff) or
+                                (bytes[i + 17].toInt() and 0xff shl 8) or
+                                (bytes[i + 18].toInt() and 0xff shl 16) or
+                                (bytes[i + 19].toInt() and 0xff shl 24)
+                    }
+                    "data" -> { dataStart = i + 8; dataLen = size }
+                }
+                i += 8 + size + (size and 1) // pad to even
             }
-            // Sample rate from fmt chunk.
-            val fmtIdx = indexOf(bytes, "fmt ".toByteArray())
-            val rate = if (fmtIdx >= 0) {
-                (bytes[fmtIdx + 16].toInt() and 0xff) or
-                (bytes[fmtIdx + 17].toInt() and 0xff shl 8) or
-                (bytes[fmtIdx + 18].toInt() and 0xff shl 16) or
-                (bytes[fmtIdx + 19].toInt() and 0xff shl 24)
-            } else 44100
+            require(dataStart >= 0) { "WAV has no data chunk: ${file.name}" }
+            val end = min(dataStart + dataLen, bytes.size)
+            val samples = mutableListOf<Short>()
+            var j = dataStart
+            while (j + 1 < end) {
+                samples.add(((bytes[j].toInt() and 0xff) or (bytes[j + 1].toInt() and 0xff shl 8)).toShort())
+                j += 2
+            }
             return samples to rate
         }
 

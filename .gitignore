@@ -9,4 +9,6 @@ captures/
 .cxx/
 *.apk
 *.aab
-*.keystore
+*.keystore.kotlin/
+
+.kotlin/
