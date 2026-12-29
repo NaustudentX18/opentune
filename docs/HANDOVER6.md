@@ -8,7 +8,7 @@
 | Fact | Value |
 |---|---|
 | Repo | `https://github.com/NaustudentX18/opentune` (public), local `~/Work/projects/opentune` |
-| Branch | `opentune-v0.2` == `main` at `5e0ef71` (docs pending commit at end of this session) |
+| Branch | `opentune-v0.2` == `main` at `520f980` (v1.0.0 code `2416913` + CI fix `5e0ef71` + this handover) |
 | Tag / Release | `v1.0.0` tag (at `2416913`), GitHub Release live: https://github.com/NaustudentX18/opentune/releases/tag/v1.0.0 — asset `OpenTune-v1.0.0.apk` (2,608,157 B) |
 | Version in `app/build.gradle.kts` | `versionName = "1.0.0"`, `versionCode = 3`, `applicationId = "app.opentune.studio"`, minSdk 28 / target 35 |
 | CI | `.github/workflows/android.yml` — **green** on `main` (run 52469258513, ~3.5 min: `test`, `assembleDebug`, `assembleRelease`, release APK artifact). Fixed to use the runner's preinstalled SDK (`/usr/local/lib/android/sdk`); do NOT re-add `android-actions/setup-android@v3` (its `sdkmanager tools` step fails on current images). |
