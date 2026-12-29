@@ -43,7 +43,9 @@ OpenTune is a multitrack music studio for Android that gives you everything Band
 
 ## Screenshots
 
-<!-- Screenshots will be added here -->
+| Recorder | Mixer | Mastering | Export | Projects |
+|---|---|---|---|---|
+| ![Recorder](docs/screenshots/recorder.png) | ![Mixer](docs/screenshots/mixer.png) | ![Mastering](docs/screenshots/mastering.png) | ![Export](docs/screenshots/export.png) | ![Projects](docs/screenshots/projects.png) |
 
 ## Installation
 
