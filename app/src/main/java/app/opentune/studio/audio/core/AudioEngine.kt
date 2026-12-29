@@ -3,35 +3,46 @@ package app.opentune.studio.audio.core
 import java.io.File
 
 /**
- * The engine swap boundary. Pure Kotlin, no Android imports.
- * A native engine (Oboe/miniaudio) in v2 must implement exactly this.
+ * One track's mix settings as the file-based renderer consumes them.
+ * (Dsp.mix works on decoded samples: see [MixTrack] in Dsp.kt.)
+ */
+data class MixInput(
+    val file: File,
+    val gainDb: Double = 0.0,
+    val pan: Double = 0.0,
+    val muted: Boolean = false,
+    val solo: Boolean = false,
+    val chain: EffectChain = EffectChain(emptyList()),
+)
+
+/**
+ * The engine swap boundary: device IO only (record/play). Pure Kotlin, no
+ * Android imports. File-level DSP rendering lives in [Renderer]; a native
+ * engine (Oboe/miniaudio) in v2 must implement exactly this interface.
  */
 interface AudioEngine {
     val isRecording: Boolean
     val isPlaying: Boolean
 
-    /** Begin capturing mic input at [sampleRate] Hz. Throws on failure. */
+    /** Peak input level 0..1 of the active recording; 0 when idle. */
+    val recordingPeak: Float
+
+    /** Begin capturing mic input at [sampleRate] Hz to disk. Throws on failure. */
     fun startRecording(sampleRate: Int)
 
-    /** Stop capture and return the recorded PCM as a file in [outDir]. */
+    /** Stop capture and return the recorded WAV as a file in [outDir]. */
     fun stopRecording(outDir: File): File
 
-    /** Begin playing back the audio file. Replaces any in-flight playback. */
-    fun play(file: File)
+    /**
+     * Begin streaming playback of [file]. Replaces any in-flight playback.
+     * [onComplete] is invoked off the main thread when the file reaches its
+     * natural end (not when stopped via [stopPlayback]).
+     */
+    fun play(file: File, onComplete: (() -> Unit)? = null)
 
     /** Stop playback, if any. Idempotent. */
     fun stopPlayback()
 
-    /**
-     * Apply [effect] chain to the PCM samples in [input] and write the
-     * processed audio to [output]. Pure function over buffers; the engine
-     * owns I/O.
-     */
-    fun applyEffects(input: File, output: File, effect: EffectChain)
-
-    /** Mix [tracks] (PCM files) into a single stereo mix at [output]. */
-    fun mix(tracks: List<File>, output: File)
-
-    /** Release all native resources. Idempotent. */
+    /** Release all resources. Idempotent. */
     fun release()
 }

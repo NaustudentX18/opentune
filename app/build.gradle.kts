@@ -1,7 +1,14 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+}
+
+val keystoreProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
 }
 
 android {
@@ -12,16 +19,24 @@ android {
         applicationId = "app.opentune.studio"
         minSdk = 28
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "1.0.0"
     }
 
     signingConfigs {
         create("release") {
-            storeFile = file("../opentune-release.jks")
-            storePassword = "opentune"
-            keyAlias = "opentune"
-            keyPassword = "opentune"
+            // Repo-committed dev key is the fallback; env vars or keystore.properties
+            // override it (CI / real release key).
+            storeFile = rootProject.file(
+                System.getenv("OPENTUNE_STORE_FILE")
+                    ?: keystoreProps.getProperty("storeFile", "opentune-release.jks")
+            )
+            storePassword = System.getenv("OPENTUNE_STORE_PASSWORD")
+                ?: keystoreProps.getProperty("storePassword", "opentune")
+            keyAlias = System.getenv("OPENTUNE_KEY_ALIAS")
+                ?: keystoreProps.getProperty("keyAlias", "opentune")
+            keyPassword = System.getenv("OPENTUNE_KEY_PASSWORD")
+                ?: keystoreProps.getProperty("keyPassword", "opentune")
         }
     }
     buildTypes {
@@ -57,7 +72,6 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     implementation("androidx.compose.material:material-icons-extended:1.7.6")
-    implementation(libs.tarsos.core)
 
     testImplementation(libs.junit)
     testImplementation(libs.truth)

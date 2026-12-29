@@ -39,9 +39,9 @@ class EffectChainTest {
         val project = Project(
             "my session",
             listOf(
-                ProjectTrack("take1.wav", "/data/take1.wav", EffectChain(listOf(Effect.PitchShift(2.5), Effect.Reverb(0.4f, 1.2f)))),
-                ProjectTrack("take2.wav", "/data/take2.wav", EffectChain(listOf(Effect.Compressor(-18.0, 3.0, 5.0, 80.0), Effect.Limiter(-1.5)))),
-                ProjectTrack("take3.wav", "/data/take3.wav", EffectChain(listOf(Effect.TimeStretch(0.8), Effect.Equalizer(listOf(3.0, -2.0), listOf(200.0, 4000.0), listOf(0.707, 1.0)))))
+                ProjectTrack("t1", "take1.wav", "/data/take1.wav", chain = EffectChain(listOf(Effect.PitchShift(2.5), Effect.Reverb(0.4f, 1.2f)))),
+                ProjectTrack("t2", "take2.wav", "/data/take2.wav", chain = EffectChain(listOf(Effect.Compressor(-18.0, 3.0, 5.0, 80.0), Effect.Limiter(-1.5)))),
+                ProjectTrack("t3", "take3.wav", "/data/take3.wav", chain = EffectChain(listOf(Effect.TimeStretch(0.8), Effect.Equalizer(listOf(3.0, -2.0), listOf(200.0, 4000.0), listOf(0.707, 1.0))))),
             )
         )
         val tmp = java.io.File.createTempFile("project", ".json")
@@ -69,6 +69,27 @@ class EffectChainTest {
             assertThat(loaded.tracks).isEmpty()
         } finally {
             tmp.delete()
+        }
+    }
+
+    @Test
+    fun `chain params round-trip through chain`() {
+        val params = ChainParams(
+            pitchSemitones = -3.0,
+            reverbWet = 0.25f, reverbDecay = 1.4f,
+            compThresholdDb = -18.0, compRatio = 3.5,
+            limiterCeilingDb = -1.0,
+            eqBassDb = 2.0, eqMidDb = -1.5, eqTrebleDb = 3.0,
+        )
+        assertThat(params.toChain().toParams()).isEqualTo(params)
+    }
+
+    @Test
+    fun `presets all build non-empty chains except clean`() {
+        for (preset in EffectPresets.all()) {
+            val chain = preset.params.toChain()
+            if (preset.name == "Clean") assertThat(chain.effects).isEmpty()
+            else assertThat(chain.effects).isNotEmpty()
         }
     }
 }

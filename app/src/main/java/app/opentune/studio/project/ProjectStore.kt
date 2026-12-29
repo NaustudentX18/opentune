@@ -6,75 +6,152 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** Project = list of tracks, each with a name, source file, and effect chain. */
-data class ProjectTrack(val name: String, val sourceFile: String, val chain: EffectChain)
-data class Project(val name: String, val tracks: List<ProjectTrack>)
-
+/**
+ * Project JSON store.
+ *
+ * Version 2 schema: version, name, sampleRate, master settings, tracks with
+ * id/name/sourceFile/gainDb/pan/muted/solo/imported/chain. Version 1 files
+ * (name + tracks[].{name, sourceFile, chain}) load through the same tolerant
+ * path with defaults for every missing field. Unknown effect types are
+ * skipped so a file from a newer build still opens.
+ */
 object ProjectStore {
     fun save(project: Project, file: File) {
         val obj = JSONObject()
+        obj.put("version", Project.CURRENT_VERSION)
         obj.put("name", project.name)
+        obj.put("sampleRate", project.sampleRate)
+        obj.put("master", masterToJson(project.master))
         val arr = JSONArray()
         for (t in project.tracks) {
             val tobj = JSONObject()
+            tobj.put("id", t.id)
             tobj.put("name", t.name)
             tobj.put("sourceFile", t.sourceFile)
+            tobj.put("gainDb", t.gainDb)
+            tobj.put("pan", t.pan)
+            tobj.put("muted", t.muted)
+            tobj.put("solo", t.solo)
+            tobj.put("imported", t.imported)
             tobj.put("chain", chainToJson(t.chain))
             arr.put(tobj)
         }
         obj.put("tracks", arr)
-        file.writeText(obj.toString(2))
+        val parent = file.parentFile
+        parent?.mkdirs()
+        val tmp = File(parent ?: File("."), file.name + ".tmp")
+        tmp.writeText(obj.toString(2))
+        if (!tmp.renameTo(file)) {
+            tmp.copyTo(file, overwrite = true)
+            tmp.delete()
+        }
     }
 
     fun load(file: File): Project {
         val obj = JSONObject(file.readText())
-        val name = obj.getString("name")
-        val arr = obj.getJSONArray("tracks")
-        val tracks = (0 until arr.length()).map { i ->
-            val tobj = arr.getJSONObject(i)
-            ProjectTrack(tobj.getString("name"), tobj.getString("sourceFile"), jsonToChain(tobj.getJSONObject("chain")))
+        val name = obj.optString("name", "Untitled").ifEmpty { "Untitled" }
+        val sampleRate = obj.optInt("sampleRate", 44100).let { if (it > 0) it else 44100 }
+        val master = obj.optJSONObject("master")?.let { masterFromJson(it) } ?: MasterSettings()
+        val arr = obj.optJSONArray("tracks") ?: JSONArray()
+        val tracks = (0 until arr.length()).mapNotNull { i ->
+            val t = arr.optJSONObject(i) ?: return@mapNotNull null
+            val source = t.optString("sourceFile", "")
+            if (source.isEmpty()) return@mapNotNull null
+            val chain = t.optJSONObject("chain")?.let { jsonToChain(it) } ?: EffectChain.EMPTY
+            val trackName = t.optString("name", "").ifEmpty { File(source).nameWithoutExtension }
+            ProjectTrack(
+                id = t.optString("id", "").ifEmpty { ProjectTrack.newId() },
+                name = trackName,
+                sourceFile = source,
+                gainDb = t.optDouble("gainDb", 0.0),
+                pan = t.optDouble("pan", 0.0),
+                muted = t.optBoolean("muted", false),
+                solo = t.optBoolean("solo", false),
+                chain = chain,
+                imported = t.optBoolean("imported", false),
+            )
         }
-        return Project(name, tracks)
+        return Project(name, tracks, master, sampleRate)
     }
 
+    private fun masterToJson(m: MasterSettings): JSONObject = JSONObject().apply {
+        put("enabled", m.enabled)
+        put("compThresholdDb", m.compThresholdDb)
+        put("compRatio", m.compRatio)
+        put("limiterCeilingDb", m.limiterCeilingDb)
+        put("eqBassDb", m.eqBassDb)
+        put("eqMidDb", m.eqMidDb)
+        put("eqTrebleDb", m.eqTrebleDb)
+        put("outputGainDb", m.outputGainDb)
+    }
+
+    private fun masterFromJson(obj: JSONObject): MasterSettings = MasterSettings(
+        enabled = obj.optBoolean("enabled", true),
+        compThresholdDb = obj.optDouble("compThresholdDb", -12.0),
+        compRatio = obj.optDouble("compRatio", 2.0),
+        limiterCeilingDb = obj.optDouble("limiterCeilingDb", -1.0),
+        eqBassDb = obj.optDouble("eqBassDb", 0.0),
+        eqMidDb = obj.optDouble("eqMidDb", 0.0),
+        eqTrebleDb = obj.optDouble("eqTrebleDb", 0.0),
+        outputGainDb = obj.optDouble("outputGainDb", 0.0),
+    )
+
     private fun chainToJson(chain: EffectChain): JSONObject {
-        val obj = JSONObject()
         val arr = JSONArray()
         for (e in chain.effects) arr.put(effectToJson(e))
-        obj.put("effects", arr)
-        return obj
+        return JSONObject().put("effects", arr)
     }
 
     private fun jsonToChain(obj: JSONObject): EffectChain {
-        val arr = obj.getJSONArray("effects")
-        val effects = (0 until arr.length()).map { i -> jsonToEffect(arr.getJSONObject(i)) }
+        val arr = obj.optJSONArray("effects") ?: return EffectChain.EMPTY
+        val effects = (0 until arr.length()).mapNotNull { i ->
+            arr.optJSONObject(i)?.let { jsonToEffect(it) }
+        }
         return EffectChain(effects)
     }
 
-    private fun effectToJson(e: Effect): JSONObject {
-        val obj = JSONObject()
+    private fun effectToJson(e: Effect): JSONObject = JSONObject().apply {
         when (e) {
-            is Effect.PitchShift -> { obj.put("type", "pitchShift"); obj.put("semitones", e.semitones) }
-            is Effect.TimeStretch -> { obj.put("type", "timeStretch"); obj.put("factor", e.factor) }
-            is Effect.Reverb -> { obj.put("type", "reverb"); obj.put("wet", e.wet.toDouble()); obj.put("decaySeconds", e.decaySeconds.toDouble()) }
-            is Effect.Compressor -> { obj.put("type", "compressor"); obj.put("thresholdDb", e.thresholdDb); obj.put("ratio", e.ratio); obj.put("attackMs", e.attackMs); obj.put("releaseMs", e.releaseMs) }
-            is Effect.Equalizer -> { obj.put("type", "equalizer"); obj.put("gainsDb", JSONArray(e.gainsDb)); obj.put("frequenciesHz", JSONArray(e.frequenciesHz)); obj.put("qFactors", JSONArray(e.qFactors)) }
-            is Effect.Limiter -> { obj.put("type", "limiter"); obj.put("ceilingDb", e.ceilingDb) }
+            is Effect.PitchShift -> { put("type", "pitchShift"); put("semitones", e.semitones) }
+            is Effect.TimeStretch -> { put("type", "timeStretch"); put("factor", e.factor) }
+            is Effect.Reverb -> { put("type", "reverb"); put("wet", e.wet.toDouble()); put("decaySeconds", e.decaySeconds.toDouble()) }
+            is Effect.Compressor -> {
+                put("type", "compressor")
+                put("thresholdDb", e.thresholdDb); put("ratio", e.ratio)
+                put("attackMs", e.attackMs); put("releaseMs", e.releaseMs)
+            }
+            is Effect.Equalizer -> {
+                put("type", "equalizer")
+                put("gainsDb", JSONArray(e.gainsDb))
+                put("frequenciesHz", JSONArray(e.frequenciesHz))
+                put("qFactors", JSONArray(e.qFactors))
+            }
+            is Effect.Limiter -> { put("type", "limiter"); put("ceilingDb", e.ceilingDb) }
+            is Effect.Gain -> { put("type", "gain"); put("gainDb", e.gainDb) }
         }
-        return obj
     }
 
-    private fun jsonToEffect(obj: JSONObject): Effect = when (obj.getString("type")) {
-        "pitchShift" -> Effect.PitchShift(obj.getDouble("semitones"))
-        "timeStretch" -> Effect.TimeStretch(obj.getDouble("factor"))
-        "reverb" -> Effect.Reverb(obj.getDouble("wet").toFloat(), obj.getDouble("decaySeconds").toFloat())
-        "compressor" -> Effect.Compressor(obj.getDouble("thresholdDb"), obj.getDouble("ratio"), obj.getDouble("attackMs"), obj.getDouble("releaseMs"))
-        "equalizer" -> Effect.Equalizer(
-            (0 until obj.getJSONArray("gainsDb").length()).map { obj.getJSONArray("gainsDb").getDouble(it) },
-            (0 until obj.getJSONArray("frequenciesHz").length()).map { obj.getJSONArray("frequenciesHz").getDouble(it) },
-            (0 until obj.getJSONArray("qFactors").length()).map { obj.getJSONArray("qFactors").getDouble(it) }
+    /** Returns null for unknown effect types (forward compatibility). */
+    private fun jsonToEffect(obj: JSONObject): Effect? = when (obj.optString("type", "")) {
+        "pitchShift" -> Effect.PitchShift(obj.optDouble("semitones", 0.0))
+        "timeStretch" -> Effect.TimeStretch(obj.optDouble("factor", 1.0))
+        "reverb" -> Effect.Reverb(obj.optDouble("wet", 0.0).toFloat(), obj.optDouble("decaySeconds", 1.0).toFloat())
+        "compressor" -> Effect.Compressor(
+            obj.optDouble("thresholdDb", -12.0), obj.optDouble("ratio", 2.0),
+            obj.optDouble("attackMs", 10.0), obj.optDouble("releaseMs", 100.0),
         )
-        "limiter" -> Effect.Limiter(obj.getDouble("ceilingDb"))
-        else -> throw IllegalArgumentException("Unknown effect type: ${obj.getString("type")}")
+        "equalizer" -> {
+            val gains = obj.optJSONArray("gainsDb")
+            val freqs = obj.optJSONArray("frequenciesHz")
+            val qs = obj.optJSONArray("qFactors")
+            Effect.Equalizer(
+                (0 until (gains?.length() ?: 0)).map { gains!!.optDouble(it, 0.0) },
+                (0 until (freqs?.length() ?: 0)).map { freqs!!.optDouble(it, 1000.0) },
+                (0 until (qs?.length() ?: 0)).map { qs!!.optDouble(it, 0.707) },
+            )
+        }
+        "limiter" -> Effect.Limiter(obj.optDouble("ceilingDb", -1.0))
+        "gain" -> Effect.Gain(obj.optDouble("gainDb", 0.0))
+        else -> null
     }
 }
