@@ -4,8 +4,25 @@ import app.opentune.studio.audio.core.EQ_BAND_FREQS
 import app.opentune.studio.audio.core.EQ_BAND_Q
 import app.opentune.studio.audio.core.Effect
 import app.opentune.studio.audio.core.EffectChain
+import app.opentune.studio.audio.core.MixInput
 import java.io.File
 import java.util.UUID
+
+/** Map a project track to a [MixInput] for [app.opentune.studio.audio.core.Renderer]. */
+fun ProjectTrack.toMixInput(): MixInput = MixInput(
+    file = File(sourceFile),
+    gainDb = gainDb,
+    pan = pan,
+    muted = muted,
+    solo = solo,
+    chain = chain,
+    trimStartMs = trimStartMs,
+    trimEndMs = trimEndMs,
+    fadeInMs = fadeInMs,
+    fadeOutMs = fadeOutMs,
+    offsetMs = offsetMs,
+    normalize = normalize,
+)
 
 /** One take in a project: source WAV plus its non-destructive mix settings. */
 data class ProjectTrack(
@@ -18,6 +35,13 @@ data class ProjectTrack(
     val solo: Boolean = false,
     val chain: EffectChain = EffectChain(emptyList()),
     val imported: Boolean = false,
+    // v3 non-destructive edit fields (all defaults reproduce v2 behavior).
+    val trimStartMs: Long = 0,
+    val trimEndMs: Long = 0,
+    val fadeInMs: Int = 0,
+    val fadeOutMs: Int = 0,
+    val offsetMs: Long = 0,
+    val normalize: Boolean = false,
 ) {
     val fileName: String get() = File(sourceFile).name
 
@@ -91,8 +115,10 @@ data class Project(
     val tracks: List<ProjectTrack>,
     val master: MasterSettings = MasterSettings(),
     val sampleRate: Int = 44100,
+    /** Absolute path of the project file this session is bound to (autosave metadata). */
+    val projectFile: String? = null,
 ) {
     companion object {
-        const val CURRENT_VERSION = 2
+        const val CURRENT_VERSION = 3
     }
 }

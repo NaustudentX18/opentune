@@ -23,9 +23,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import app.opentune.studio.R
+import app.opentune.studio.audio.core.MixInput
 import app.opentune.studio.audio.core.Renderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -39,8 +49,15 @@ fun Waveform(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.primary,
     backgroundColor: Color = MaterialTheme.colorScheme.surfaceVariant,
+    contentDescription: String = "Waveform",
 ) {
-    Canvas(modifier = modifier.clip(RoundedCornerShape(8.dp)).background(backgroundColor)) {
+    val description = contentDescription
+    Canvas(
+        modifier = modifier
+            .semantics { this.contentDescription = description }
+            .clip(RoundedCornerShape(8.dp))
+            .background(backgroundColor),
+    ) {
         if (peaks.isEmpty()) return@Canvas
         val n = peaks.size
         val midY = size.height / 2f
@@ -81,6 +98,26 @@ fun rememberPeaks(file: File, buckets: Int = 120): FloatArray {
     return peaks
 }
 
+/** Non-blocking banner when an in-memory mix may exceed half the heap. */
+@Composable
+fun LargeMixWarning(inputs: List<MixInput>, modifier: Modifier = Modifier) {
+    val key = inputs.joinToString("|") { inp ->
+        val file = inp.file
+        "${file.absolutePath}:${file.length()}:${file.lastModified()}"
+    }
+    val warn by produceState(false, key) {
+        value = withContext(Dispatchers.IO) {
+            Renderer.estimatedMixBytes(inputs) > Runtime.getRuntime().maxMemory() / 2
+        }
+    }
+    if (warn) {
+        StatusBanner(
+            "Large project: mix renders in memory and may be slow",
+            modifier = modifier,
+        )
+    }
+}
+
 /** Compact slider with label + current value text. */
 @Composable
 fun LabeledSlider(
@@ -101,12 +138,15 @@ fun LabeledSlider(
             Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(valueText, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
         }
+        val announced = valueText
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onValueChange,
             valueRange = range,
             enabled = enabled,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { stateDescription = announced },
         )
     }
 }
@@ -117,9 +157,16 @@ fun LevelMeter(
     level: Float,
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.primary,
+    contentDescription: String = stringResource(R.string.cd_level_meter),
 ) {
+    val clamped = level.coerceIn(0f, 1f)
+    val description = contentDescription
     Box(
         modifier = modifier
+            .semantics {
+                this.contentDescription = description
+                progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f)
+            }
             .fillMaxWidth()
             .height(10.dp)
             .clip(RoundedCornerShape(5.dp))
@@ -127,7 +174,7 @@ fun LevelMeter(
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth(level.coerceIn(0f, 1f))
+                .fillMaxWidth(clamped)
                 .height(10.dp)
                 .background(color),
         )
@@ -142,7 +189,9 @@ fun StatusBanner(
 ) {
     if (text.isEmpty()) return
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
         shape = RoundedCornerShape(10.dp),
         color = if (isError) MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
         else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),

@@ -33,10 +33,17 @@ object ProjectStore {
             tobj.put("muted", t.muted)
             tobj.put("solo", t.solo)
             tobj.put("imported", t.imported)
+            tobj.put("trimStartMs", t.trimStartMs)
+            tobj.put("trimEndMs", t.trimEndMs)
+            tobj.put("fadeInMs", t.fadeInMs)
+            tobj.put("fadeOutMs", t.fadeOutMs)
+            tobj.put("offsetMs", t.offsetMs)
+            tobj.put("normalize", t.normalize)
             tobj.put("chain", chainToJson(t.chain))
             arr.put(tobj)
         }
         obj.put("tracks", arr)
+        project.projectFile?.let { obj.put("projectFile", it) }
         val parent = file.parentFile
         parent?.mkdirs()
         val tmp = File(parent ?: File("."), file.name + ".tmp")
@@ -69,9 +76,37 @@ object ProjectStore {
                 solo = t.optBoolean("solo", false),
                 chain = chain,
                 imported = t.optBoolean("imported", false),
+                trimStartMs = t.optLong("trimStartMs", 0L),
+                trimEndMs = t.optLong("trimEndMs", 0L),
+                fadeInMs = t.optInt("fadeInMs", 0),
+                fadeOutMs = t.optInt("fadeOutMs", 0),
+                offsetMs = t.optLong("offsetMs", 0L),
+                normalize = t.optBoolean("normalize", false),
             )
         }
-        return Project(name, tracks, master, sampleRate)
+        val projectFile = obj.optString("projectFile", "").ifEmpty { null }
+        return Project(name, tracks, master, sampleRate, projectFile)
+    }
+
+    /**
+     * Rewrite every track whose sourceFile equals [oldPath] to [newPath] in
+     * the project JSONs under [projectsDir] (e.g. after a take was renamed).
+     * Returns the number of project files updated.
+     */
+    fun relinkSource(projectsDir: File, oldPath: String, newPath: String): Int {
+        val files = projectsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return 0
+        var updated = 0
+        for (file in files) {
+            val project = runCatching { load(file) }.getOrNull() ?: continue
+            if (project.tracks.none { it.sourceFile == oldPath }) continue
+            val fixed = project.copy(
+                tracks = project.tracks.map {
+                    if (it.sourceFile == oldPath) it.copy(sourceFile = newPath) else it
+                },
+            )
+            if (runCatching { save(fixed, file) }.isSuccess) updated++
+        }
+        return updated
     }
 
     private fun masterToJson(m: MasterSettings): JSONObject = JSONObject().apply {

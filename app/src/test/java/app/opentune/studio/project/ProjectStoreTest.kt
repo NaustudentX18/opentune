@@ -12,7 +12,7 @@ class ProjectStoreTest {
     private fun tempDir(): File = Files.createTempDirectory("opentune-projtest").toFile()
 
     @Test
-    fun `v2 round-trips every field and effect type`() {
+    fun `v3 round-trips every field and effect type`() {
         val dir = tempDir()
         val file = File(dir, "song.json")
         val project = Project(
@@ -26,6 +26,8 @@ class ProjectStoreTest {
                 ProjectTrack(
                     id = "abc12345", name = "Guitar", sourceFile = "/x/take-1.wav",
                     gainDb = -3.5, pan = 0.4, muted = true, solo = false, imported = true,
+                    trimStartMs = 250, trimEndMs = 4200, fadeInMs = 80, fadeOutMs = 140,
+                    offsetMs = 500, normalize = true,
                     chain = EffectChain(
                         listOf(
                             Effect.PitchShift(2.0),
@@ -119,6 +121,51 @@ class ProjectStoreTest {
         ProjectStore.save(Project("x", emptyList()), file)
         assertThat(file.isFile).isTrue()
         assertThat(ProjectStore.load(file).name).isEqualTo("x")
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun `v2 project loads with v3 edit defaults`() {
+        val dir = tempDir()
+        val file = File(dir, "v2.json")
+        file.writeText(
+            """
+            {
+              "version": 2,
+              "name": "old",
+              "tracks": [
+                { "id": "t1", "name": "Take", "sourceFile": "/a.wav", "gainDb": -1.0, "chain": { "effects": [] } }
+              ]
+            }
+            """.trimIndent()
+        )
+        val t = ProjectStore.load(file).tracks.single()
+        assertThat(t.gainDb).isEqualTo(-1.0)
+        assertThat(t.trimStartMs).isEqualTo(0L)
+        assertThat(t.trimEndMs).isEqualTo(0L)
+        assertThat(t.fadeInMs).isEqualTo(0)
+        assertThat(t.fadeOutMs).isEqualTo(0)
+        assertThat(t.offsetMs).isEqualTo(0L)
+        assertThat(t.normalize).isFalse()
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun `relinkSource rewrites matching tracks in all projects`() {
+        val dir = tempDir()
+        val f1 = File(dir, "p1.json")
+        val f2 = File(dir, "p2.json")
+        val f3 = File(dir, "p3.json")
+        val t = ProjectTrack(id = "a", name = "Lead", sourceFile = "/takes/old.wav")
+        ProjectStore.save(Project("One", listOf(t)), f1)
+        ProjectStore.save(Project("Two", listOf(t, ProjectTrack(id = "b", name = "Bass", sourceFile = "/takes/bass.wav"))), f2)
+        ProjectStore.save(Project("Three", listOf(ProjectTrack(id = "c", name = "Other", sourceFile = "/takes/other.wav"))), f3)
+        val updated = ProjectStore.relinkSource(dir, "/takes/old.wav", "/takes/new.wav")
+        assertThat(updated).isEqualTo(2)
+        assertThat(ProjectStore.load(f1).tracks.single().sourceFile).isEqualTo("/takes/new.wav")
+        val p2 = ProjectStore.load(f2)
+        assertThat(p2.tracks.map { it.sourceFile }).containsExactly("/takes/new.wav", "/takes/bass.wav").inOrder()
+        assertThat(ProjectStore.load(f3).tracks.single().sourceFile).isEqualTo("/takes/other.wav")
         dir.deleteRecursively()
     }
 }

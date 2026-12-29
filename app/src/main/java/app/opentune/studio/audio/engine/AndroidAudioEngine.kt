@@ -1,13 +1,19 @@
 package app.opentune.studio.audio.engine
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.util.Log
 import app.opentune.studio.audio.core.AudioEngine
 import app.opentune.studio.audio.core.Dsp
+import app.opentune.studio.playback.PlaybackService
+import app.opentune.studio.playback.RecordingService
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.IOException
@@ -24,8 +30,19 @@ import java.util.concurrent.atomic.AtomicInteger
  * All public state transitions are serialized on [lock]; background threads
  * only publish values through atomics / volatile state so they can finish
  * concurrently with a new recording or playback.
+ *
+ * Audio focus: [play] requests AUDIOFOCUS_GAIN (USAGE_MEDIA / MUSIC).
+ * AUDIOFOCUS_LOSS and AUDIOFOCUS_LOSS_TRANSIENT call [stopPlayback].
+ * AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK lowers the playback track to 0.2
+ * (restored on AUDIOFOCUS_GAIN) instead of stopping. Focus request, abandon,
+ * and loss are logged under tag OpenTuneAudioFocus.
  */
-class AndroidAudioEngine(private val tmpDir: File) : AudioEngine {
+class AndroidAudioEngine(
+    context: Context,
+    private val tmpDir: File,
+) : AudioEngine {
+
+    private val appContext = context.applicationContext
 
     private val lock = Any()
 
@@ -44,7 +61,36 @@ class AndroidAudioEngine(private val tmpDir: File) : AudioEngine {
     @Volatile
     private var currentTrack: AudioTrack? = null
 
+    // Second voice: metronome loop. Never touches the record path or playGeneration.
+    @Volatile
+    private var clickGeneration = 0
+    @Volatile
+    private var clickThread: Thread? = null
+    @Volatile
+    private var clickTrack: AudioTrack? = null
+
     private val peakScaled = AtomicInteger(0)
+
+    private var focusRequest: AudioFocusRequest? = null
+    private var ducked = false
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        Log.i(FOCUS_TAG, "loss/change=$change")
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            -> stopPlayback()
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                // Duck rather than stop: playback continues at 20% volume.
+                ducked = true
+                currentTrack?.setVolume(DUCK_VOLUME)
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                ducked = false
+                currentTrack?.setVolume(1f)
+            }
+        }
+    }
 
     override val isRecording: Boolean get() = recording
     override val isPlaying: Boolean get() = playThread != null
@@ -105,6 +151,9 @@ class AndroidAudioEngine(private val tmpDir: File) : AudioEngine {
             recordThread = t
             t.start()
         }
+        // After the lock, and only if capture is actually running (not count-in,
+        // not a failed AudioRecord start).
+        if (recording) RecordingService.start(appContext)
     }
 
     override fun stopRecording(outDir: File): File {
@@ -130,6 +179,7 @@ class AndroidAudioEngine(private val tmpDir: File) : AudioEngine {
             closeQuietly(recordOut)
             recordOut = null
         }
+        RecordingService.stop(appContext)
         // Header patch and final move happen outside the lock: they touch
         // only files owned by this call.
         val tmp = temp
@@ -154,8 +204,19 @@ class AndroidAudioEngine(private val tmpDir: File) : AudioEngine {
     }
 
     @SuppressLint("MissingPermission")
-    override fun play(file: File, onComplete: (() -> Unit)?) {
+    override fun play(file: File, foreground: Boolean, onComplete: (() -> Unit)?) {
         stopPlayback()
+        if (foreground) requestAudioFocus()
+        try {
+            startPlayback(file, foreground, onComplete)
+        } catch (t: Throwable) {
+            if (foreground) abandonAudioFocus()
+            PlaybackService.stop(appContext)
+            throw t
+        }
+    }
+
+    private fun startPlayback(file: File, foreground: Boolean, onComplete: (() -> Unit)?) {
         val rate = Dsp.wavSampleRate(file)
         val channels = Dsp.wavChannels(file).coerceIn(1, 2)
         val offset = Dsp.wavDataOffset(file)
@@ -182,16 +243,25 @@ class AndroidAudioEngine(private val tmpDir: File) : AudioEngine {
             .setBufferSizeInBytes(maxOf(minBuf, 8192))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
-        currentTrack = track
-        val generation = ++playGeneration
-        track.play()
-        val t = Thread({ playLoop(track, file, offset, dataLen, generation, onComplete) }, "opentune-play")
-        t.isDaemon = true
-        playThread = t
-        t.start()
+        synchronized(lock) {
+            val generation = ++playGeneration
+            currentTrack = track
+            track.play()
+            val t = Thread(
+                { playLoop(track, file, offset, dataLen, generation, foreground, onComplete) },
+                "opentune-play",
+            )
+            t.isDaemon = true
+            playThread = t
+            t.start()
+        }
+        if (ducked) track.setVolume(DUCK_VOLUME)
+        if (foreground) PlaybackService.start(appContext, file.name)
     }
 
     override fun stopPlayback() {
+        abandonAudioFocus()
+        PlaybackService.stop(appContext)
         val t: Thread?
         val track: AudioTrack?
         synchronized(lock) {
@@ -201,22 +271,60 @@ class AndroidAudioEngine(private val tmpDir: File) : AudioEngine {
             currentTrack = null
             playThread = null
         }
-        try {
-            track?.pause()
-        } catch (_: RuntimeException) {
+        releaseTrack(track)
+        t?.join(300)
+    }
+
+    override fun startClickLoop(file: File) {
+        stopClickLoop()
+        val rate = Dsp.wavSampleRate(file)
+        val channels = Dsp.wavChannels(file).coerceIn(1, 2)
+        val offset = Dsp.wavDataOffset(file)
+        val dataLen = Dsp.wavDataLength(file)
+        val minBuf = AudioTrack.getMinBufferSize(
+            rate,
+            if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(rate)
+                    .setChannelMask(if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO)
+                    .build(),
+            )
+            .setBufferSizeInBytes(maxOf(minBuf, 8192))
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+        synchronized(lock) {
+            val generation = ++clickGeneration
+            clickTrack = track
+            track.play()
+            val t = Thread({ clickLoop(track, file, offset, dataLen, generation) }, "opentune-click")
+            t.isDaemon = true
+            clickThread = t
+            t.start()
         }
-        try {
-            track?.flush()
-        } catch (_: RuntimeException) {
+    }
+
+    override fun stopClickLoop() {
+        val t: Thread?
+        val track: AudioTrack?
+        synchronized(lock) {
+            clickGeneration++
+            t = clickThread
+            track = clickTrack
+            clickTrack = null
+            clickThread = null
         }
-        try {
-            track?.stop()
-        } catch (_: RuntimeException) {
-        }
-        try {
-            track?.release()
-        } catch (_: RuntimeException) {
-        }
+        releaseTrack(track)
         t?.join(300)
     }
 
@@ -240,6 +348,8 @@ class AndroidAudioEngine(private val tmpDir: File) : AudioEngine {
             }
         }
         stopPlayback()
+        stopClickLoop()
+        RecordingService.stop(appContext)
     }
 
     // --- internals -------------------------------------------------------
@@ -296,6 +406,7 @@ class AndroidAudioEngine(private val tmpDir: File) : AudioEngine {
         dataOffset: Long,
         dataLen: Int,
         generation: Int,
+        foreground: Boolean,
         onComplete: (() -> Unit)?,
     ) {
         var completed = false
@@ -330,29 +441,99 @@ class AndroidAudioEngine(private val tmpDir: File) : AudioEngine {
                     completed = true
                 }
             }
-        } catch (_: IOException) {
+        } catch (e: Exception) {
+            // Stop/cancel races (released track, closed file) end playback quietly.
         } finally {
-            try {
-                track.stop()
-            } catch (_: RuntimeException) {
-            }
-            try {
-                track.release()
-            } catch (_: RuntimeException) {
-            }
+            // The stopper releases the track when it bumps playGeneration;
+            // only the owner of the current generation touches the AudioTrack.
             val stillCurrent: Boolean
             val wasCompleted: Boolean
             synchronized(lock) {
                 if (playGeneration == generation) {
                     playThread = null
+                    currentTrack = null
                     stillCurrent = true
                 } else {
                     stillCurrent = false
                 }
                 wasCompleted = completed
             }
-            if (stillCurrent && wasCompleted) onComplete?.invoke()
+            if (stillCurrent) {
+                releaseTrack(track)
+                if (foreground) {
+                    abandonAudioFocus()
+                    PlaybackService.stop(appContext)
+                }
+                if (wasCompleted) onComplete?.invoke()
+            }
         }
+    }
+
+    private fun clickLoop(
+        track: AudioTrack,
+        file: File,
+        dataOffset: Long,
+        dataLen: Int,
+        generation: Int,
+    ) {
+        try {
+            RandomAccessFile(file, "r").use { raf ->
+                val frameBytes = if (track.channelCount > 1) 4 else 2
+                val chunkBytes = 8192 - (8192 % frameBytes)
+                val buf = ByteArray(chunkBytes)
+                while (clickGeneration == generation) {
+                    raf.seek(dataOffset)
+                    var remaining = dataLen.toLong()
+                    var aborted = false
+                    while (remaining > 0 && clickGeneration == generation) {
+                        val n = minOf(chunkBytes.toLong(), remaining).toInt()
+                        var read = 0
+                        while (read < n) {
+                            val r = raf.read(buf, read, n - read)
+                            if (r <= 0) break
+                            read += r
+                        }
+                        if (read == 0) break
+                        var written = 0
+                        while (written < read && clickGeneration == generation) {
+                            val w = track.write(buf, written, read - written)
+                            if (w <= 0) {
+                                aborted = true
+                                break
+                            }
+                            written += w
+                        }
+                        if (written < read) {
+                            aborted = true
+                            break
+                        }
+                        remaining -= read
+                    }
+                    if (aborted || clickGeneration != generation) return
+                    if (dataLen <= 0) return
+                }
+            }
+        } catch (e: Exception) {
+        } finally {
+            val owned = synchronized(lock) {
+                if (clickGeneration == generation) {
+                    clickThread = null
+                    clickTrack = null
+                    true
+                } else {
+                    false
+                }
+            }
+            if (owned) releaseTrack(track)
+        }
+    }
+
+    private fun releaseTrack(track: AudioTrack?) {
+        if (track == null) return
+        runCatching { track.pause() }
+        runCatching { track.flush() }
+        runCatching { track.stop() }
+        runCatching { track.release() }
     }
 
     private fun writeWavPlaceholder(out: java.io.OutputStream, sampleRate: Int) {
@@ -385,10 +566,39 @@ class AndroidAudioEngine(private val tmpDir: File) : AudioEngine {
         ((v shr 8) and 0xff).toByte(),
     )
 
+    private fun requestAudioFocus() {
+        val am = appContext.getSystemService(AudioManager::class.java) ?: return
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attrs)
+            .setOnAudioFocusChangeListener(focusListener)
+            .build()
+        val result = am.requestAudioFocus(req)
+        focusRequest = req
+        Log.i(FOCUS_TAG, "request result=$result")
+    }
+
+    private fun abandonAudioFocus() {
+        val req = focusRequest ?: return
+        focusRequest = null
+        ducked = false
+        val am = appContext.getSystemService(AudioManager::class.java) ?: return
+        am.abandonAudioFocusRequest(req)
+        Log.i(FOCUS_TAG, "abandon")
+    }
+
     private fun closeQuietly(s: java.io.Closeable?) {
         try {
             s?.close()
         } catch (_: IOException) {
         }
+    }
+
+    private companion object {
+        const val FOCUS_TAG = "OpenTuneAudioFocus"
+        const val DUCK_VOLUME = 0.2f
     }
 }

@@ -11,4 +11,7 @@
     <string name="export_wav">Export WAV</string>
     <string name="export_mp3">Export MP3</string>
     <string name="export_m4a">Export M4A</string>
+    <string name="cd_waveform">Waveform</string>
+    <string name="cd_level_meter">Input level</string>
+    <string name="cd_recording_waveform">Recording waveform</string>
 </resources>

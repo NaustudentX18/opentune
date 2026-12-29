@@ -19,7 +19,8 @@ object App {
     fun engine(context: Context): AudioEngine {
         return engineRef ?: synchronized(this) {
             engineRef ?: AndroidAudioEngine(
-                java.io.File(context.applicationContext.cacheDir, "recording")
+                context.applicationContext,
+                java.io.File(context.applicationContext.cacheDir, "recording"),
             ).also { engineRef = it }
         }
     }

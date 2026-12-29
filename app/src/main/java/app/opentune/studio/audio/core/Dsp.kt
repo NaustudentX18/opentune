@@ -27,6 +27,8 @@ data class MixTrack(
     val muted: Boolean = false,
     val solo: Boolean = false,
     val chain: EffectChain = EffectChain(emptyList()),
+    /** Placement delay in the mix; 0 keeps pre-v1.1 mixes bit-identical. */
+    val offsetMs: Long = 0,
 )
 
 /**
@@ -34,6 +36,9 @@ data class MixTrack(
  * and waveform peaks. Everything is testable on the JVM.
  */
 object Dsp {
+
+    /** Thrown by [mix] when [mix]'s cancel lambda returns true. [Renderer] maps this to [Renderer.CancelledException]. */
+    class MixCancelledException : RuntimeException("Mix cancelled")
 
     // ---------------------------------------------------------------- chains
 
@@ -319,14 +324,29 @@ object Dsp {
 
     /**
      * Stereo interleaved mix at [rate]. Per track: downmix, resample, chain,
-     * gain, constant-power pan, mute/solo; then optional [master] per channel.
+     * gain, constant-power pan, mute/solo, then place at [MixTrack.offsetMs];
+     * optional [master] runs on the full padded length. Edits (trim/fade/
+     * normalize) are applied by [Renderer] before this call.
+     *
+     * [onProgress] is the accumulation fraction 0..1, invoked once per block
+     * and again at 1 before [master]. [cancel] is polled between tracks and
+     * between 64K-sample blocks; true throws [MixCancelledException]. Both
+     * default to null so existing callers are unchanged.
      */
-    fun mix(tracks: List<MixTrack>, rate: Int, master: EffectChain? = null): ShortArray {
+    fun mix(
+        tracks: List<MixTrack>,
+        rate: Int,
+        master: EffectChain? = null,
+        onProgress: ((Float) -> Unit)? = null,
+        cancel: (() -> Boolean)? = null,
+    ): ShortArray {
+        if (cancel?.invoke() == true) throw MixCancelledException()
         if (tracks.isEmpty()) return ShortArray(0)
         val anySolo = tracks.any { it.solo && !it.muted }
         val prepared = ArrayList<PreparedTrack>()
         var maxLen = 0
         for (t in tracks) {
+            if (cancel?.invoke() == true) throw MixCancelledException()
             if (t.muted || (anySolo && !t.solo)) continue
             if (t.samples.isEmpty()) continue
             var mono = if (t.channels > 1) downmixToMono(t.samples, t.channels) else t.samples
@@ -336,29 +356,58 @@ object Dsp {
             val angle = (t.pan.coerceIn(-1.0, 1.0) + 1.0) * PI / 4.0
             val gl = (gainLin * cos(angle)).toFloat()
             val gr = (gainLin * sin(angle)).toFloat()
-            prepared.add(PreparedTrack(mono, gl, gr))
-            if (mono.size > maxLen) maxLen = mono.size
+            val padFrames = if (t.offsetMs <= 0L || rate <= 0) 0
+            else (t.offsetMs.toDouble() * rate / 1000.0).roundToInt().coerceAtLeast(0)
+            prepared.add(PreparedTrack(mono, gl, gr, padFrames))
+            val end = padFrames + mono.size
+            if (end > maxLen) maxLen = end
         }
-        if (maxLen == 0) return ShortArray(0)
+        if (maxLen == 0) {
+            onProgress?.invoke(1f)
+            return ShortArray(0)
+        }
         val acc = FloatArray(maxLen * 2)
+        val block = 64 * 1024
+        var done = 0L
+        val total = prepared.sumOf { it.samples.size.toLong() }.coerceAtLeast(1L)
         for (p in prepared) {
-            for (i in p.samples.indices) {
-                val v = p.samples[i].toFloat()
-                acc[i * 2] += v * p.gl
-                acc[i * 2 + 1] += v * p.gr
+            if (cancel?.invoke() == true) throw MixCancelledException()
+            var i = 0
+            val samples = p.samples
+            while (i < samples.size) {
+                val n = minOf(block, samples.size - i)
+                val end = i + n
+                while (i < end) {
+                    val dst = i + p.offsetFrames
+                    val v = samples[i].toFloat()
+                    acc[dst * 2] += v * p.gl
+                    acc[dst * 2 + 1] += v * p.gr
+                    i++
+                }
+                done += n
+                onProgress?.invoke((done.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                if (cancel?.invoke() == true) throw MixCancelledException()
             }
         }
+        onProgress?.invoke(1f)
+        if (cancel?.invoke() == true) throw MixCancelledException()
         if (master != null && !master.isEmpty) {
             val left = ShortArray(maxLen) { i -> clampShort(acc[i * 2]) }
             val right = ShortArray(maxLen) { i -> clampShort(acc[i * 2 + 1]) }
             val l2 = applyChain(left, rate, master)
             val r2 = applyChain(right, rate, master)
+            if (cancel?.invoke() == true) throw MixCancelledException()
             return ShortArray(maxLen * 2) { idx -> if (idx % 2 == 0) l2[idx / 2] else r2[idx / 2] }
         }
         return ShortArray(maxLen * 2) { idx -> clampShort(acc[idx]) }
     }
 
-    private class PreparedTrack(val samples: ShortArray, val gl: Float, val gr: Float)
+    private class PreparedTrack(
+        val samples: ShortArray,
+        val gl: Float,
+        val gr: Float,
+        val offsetFrames: Int,
+    )
 
     private fun clampShort(v: Float): Short =
         v.roundToInt().coerceIn(-32768, 32767).toShort()

@@ -1,5 +1,7 @@
 package app.opentune.studio.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -30,11 +32,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.opentune.studio.App
+import app.opentune.studio.export.ProjectBundle
 import app.opentune.studio.project.ProjectStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -68,6 +72,7 @@ fun ProjectsScreen() {
     var renameTarget by remember { mutableStateOf<ProjectRow?>(null) }
     var renameValue by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<ProjectRow?>(null) }
+    var lastLoadMissing by remember { mutableStateOf(0) }
 
     fun sameFile(a: File?, b: File): Boolean =
         a != null && a.absolutePath == b.absolutePath
@@ -92,6 +97,68 @@ fun ProjectsScreen() {
     }
 
     LaunchedEffect(Unit) { refresh() }
+
+    val exportBundleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            statusError = false
+            statusText = "Exporting bundle…"
+            try {
+                val project = session.toProject()
+                val result = withContext(Dispatchers.IO) {
+                    val tmp = File(context.cacheDir, "bundle-${System.currentTimeMillis()}.zip")
+                    val exported = ProjectBundle.exportZip(project, tmp)
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        tmp.inputStream().use { it.copyTo(out) }
+                    } ?: throw IOException("Could not write bundle")
+                    tmp.delete()
+                    exported
+                }
+                statusText = "Bundle exported (${result.tracksIncluded} tracks, ${result.missing} missing)"
+                statusError = result.missing > 0
+            } catch (e: Exception) {
+                statusText = e.message ?: "Bundle export failed"
+                statusError = true
+            }
+        }
+    }
+
+    val importBundleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            statusError = false
+            statusText = "Importing bundle…"
+            try {
+                val loaded = withContext(Dispatchers.IO) {
+                    val ts = System.currentTimeMillis()
+                    val tmp = File(context.cacheDir, "import-$ts.zip")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        tmp.outputStream().use { input.copyTo(it) }
+                    } ?: throw IOException("Could not read bundle")
+                    val dest = File(context.filesDir, "imports/bundle-$ts")
+                    val imported = ProjectBundle.importZip(tmp, dest)
+                    tmp.delete()
+                    projectsDir.mkdirs()
+                    val json = File(projectsDir, "project-$ts.json")
+                    ProjectStore.save(imported.project, json)
+                    json to imported
+                }
+                val (json, imported) = loaded
+                val result = session.loadProject(json)
+                lastLoadMissing = imported.missing
+                statusText = "Loaded ${imported.project.name} (${imported.tracksRestored} tracks, ${imported.missing} missing)"
+                statusError = imported.missing > 0 || result.missing > 0
+                refresh()
+            } catch (e: Exception) {
+                statusText = e.message ?: "Bundle import failed"
+                statusError = true
+            }
+        }
+    }
 
     val dateFormat = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
     val editingFile = session.currentProjectFile
@@ -122,6 +189,31 @@ fun ProjectsScreen() {
                 showSave = true
             }) { Text("Save project") }
             OutlinedButton(onClick = { showNew = true }) { Text("New session") }
+            OutlinedButton(onClick = {
+                val base = session.projectName.replace(Regex("[\\\\/]"), "").ifBlank { "project" }
+                exportBundleLauncher.launch("$base-bundle.zip")
+            }) { Text("Export bundle") }
+            OutlinedButton(onClick = {
+                importBundleLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+            }) { Text("Import bundle") }
+            if (lastLoadMissing > 0) {
+                OutlinedButton(onClick = {
+                    scope.launch {
+                        try {
+                            val file = withContext(Dispatchers.IO) {
+                                session.saveProject(projectsDir)
+                            }
+                            lastLoadMissing = 0
+                            statusText = "Saved repaired project: ${file.name}"
+                            statusError = false
+                            refresh()
+                        } catch (e: Exception) {
+                            statusText = e.message ?: "Repair save failed"
+                            statusError = true
+                        }
+                    }
+                }) { Text("Save repaired project") }
+            }
         }
 
         if (rows.isEmpty()) {
@@ -156,6 +248,7 @@ fun ProjectsScreen() {
                                         val result = withContext(Dispatchers.IO) {
                                             session.loadProject(row.file)
                                         }
+                                        lastLoadMissing = result.missing
                                         statusText =
                                             "Loaded: ${result.project.name} (${result.loaded} tracks, ${result.missing} missing)"
                                         statusError = result.missing > 0

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -27,6 +28,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -69,7 +71,25 @@ fun MasteringScreen() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Mastering", style = MaterialTheme.typography.headlineSmall)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "Mastering",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(
+                onClick = { session.undo() },
+                enabled = session.canUndo,
+            ) { Text("Undo") }
+            OutlinedButton(
+                onClick = { session.redo() },
+                enabled = session.canRedo,
+            ) { Text("Redo") }
+        }
         Text(
             "Master bus — applied to the mix at render/export (non-destructive).",
             style = MaterialTheme.typography.bodyMedium,
@@ -120,7 +140,7 @@ fun MasteringScreen() {
                     range = -60f..0f,
                     enabled = m.enabled,
                     valueText = "%.1f dB".format(m.compThresholdDb),
-                    onValueChange = { session.updateMaster(m.copy(compThresholdDb = it.toDouble())) },
+                    onValueChange = { session.updateMaster(m.copy(compThresholdDb = it.toDouble()), coalesceKey = "master-compThreshold") },
                 )
                 LabeledSlider(
                     label = "Comp ratio",
@@ -128,7 +148,7 @@ fun MasteringScreen() {
                     range = 1f..10f,
                     enabled = m.enabled,
                     valueText = "%.1f:1".format(m.compRatio),
-                    onValueChange = { session.updateMaster(m.copy(compRatio = it.toDouble())) },
+                    onValueChange = { session.updateMaster(m.copy(compRatio = it.toDouble()), coalesceKey = "master-compRatio") },
                 )
                 LabeledSlider(
                     label = "Limiter ceiling",
@@ -136,7 +156,7 @@ fun MasteringScreen() {
                     range = -12f..0f,
                     enabled = m.enabled,
                     valueText = "%.1f dB".format(m.limiterCeilingDb),
-                    onValueChange = { session.updateMaster(m.copy(limiterCeilingDb = it.toDouble())) },
+                    onValueChange = { session.updateMaster(m.copy(limiterCeilingDb = it.toDouble()), coalesceKey = "master-limiter") },
                 )
                 LabeledSlider(
                     label = "EQ bass",
@@ -144,7 +164,7 @@ fun MasteringScreen() {
                     range = -12f..12f,
                     enabled = m.enabled,
                     valueText = "%+.1f dB".format(m.eqBassDb),
-                    onValueChange = { session.updateMaster(m.copy(eqBassDb = it.toDouble())) },
+                    onValueChange = { session.updateMaster(m.copy(eqBassDb = it.toDouble()), coalesceKey = "master-eqBass") },
                 )
                 LabeledSlider(
                     label = "EQ mid",
@@ -152,7 +172,7 @@ fun MasteringScreen() {
                     range = -12f..12f,
                     enabled = m.enabled,
                     valueText = "%+.1f dB".format(m.eqMidDb),
-                    onValueChange = { session.updateMaster(m.copy(eqMidDb = it.toDouble())) },
+                    onValueChange = { session.updateMaster(m.copy(eqMidDb = it.toDouble()), coalesceKey = "master-eqMid") },
                 )
                 LabeledSlider(
                     label = "EQ treble",
@@ -160,7 +180,7 @@ fun MasteringScreen() {
                     range = -12f..12f,
                     enabled = m.enabled,
                     valueText = "%+.1f dB".format(m.eqTrebleDb),
-                    onValueChange = { session.updateMaster(m.copy(eqTrebleDb = it.toDouble())) },
+                    onValueChange = { session.updateMaster(m.copy(eqTrebleDb = it.toDouble()), coalesceKey = "master-eqTreble") },
                 )
                 LabeledSlider(
                     label = "Output gain",
@@ -168,7 +188,7 @@ fun MasteringScreen() {
                     range = -12f..12f,
                     enabled = m.enabled,
                     valueText = "%+.1f dB".format(m.outputGainDb),
-                    onValueChange = { session.updateMaster(m.copy(outputGainDb = it.toDouble())) },
+                    onValueChange = { session.updateMaster(m.copy(outputGainDb = it.toDouble()), coalesceKey = "master-outputGain") },
                 )
             }
         }

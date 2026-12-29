@@ -43,35 +43,35 @@ fun MainScreen() {
                 NavigationBarItem(
                     selected = currentTab == 0,
                     onClick = { currentTab = 0 },
-                    icon = { Icon(Icons.Filled.Mic, contentDescription = null) },
+                    icon = { Icon(Icons.Filled.Mic, contentDescription = stringResource(R.string.rec_title)) },
                     label = { Text(stringResource(R.string.rec_title)) },
                     colors = itemColors,
                 )
                 NavigationBarItem(
                     selected = currentTab == 1,
                     onClick = { currentTab = 1 },
-                    icon = { Icon(Icons.Filled.Tune, contentDescription = null) },
+                    icon = { Icon(Icons.Filled.Tune, contentDescription = stringResource(R.string.mix_title)) },
                     label = { Text(stringResource(R.string.mix_title)) },
                     colors = itemColors,
                 )
                 NavigationBarItem(
                     selected = currentTab == 2,
                     onClick = { currentTab = 2 },
-                    icon = { Icon(Icons.Filled.Equalizer, contentDescription = null) },
+                    icon = { Icon(Icons.Filled.Equalizer, contentDescription = stringResource(R.string.master_title)) },
                     label = { Text(stringResource(R.string.master_title)) },
                     colors = itemColors,
                 )
                 NavigationBarItem(
                     selected = currentTab == 3,
                     onClick = { currentTab = 3 },
-                    icon = { Icon(Icons.Filled.FileDownload, contentDescription = null) },
+                    icon = { Icon(Icons.Filled.FileDownload, contentDescription = stringResource(R.string.export_title)) },
                     label = { Text(stringResource(R.string.export_title)) },
                     colors = itemColors,
                 )
                 NavigationBarItem(
                     selected = currentTab == 4,
                     onClick = { currentTab = 4 },
-                    icon = { Icon(Icons.Filled.Folder, contentDescription = null) },
+                    icon = { Icon(Icons.Filled.Folder, contentDescription = stringResource(R.string.projects_title)) },
                     label = { Text(stringResource(R.string.projects_title)) },
                     colors = itemColors,
                 )

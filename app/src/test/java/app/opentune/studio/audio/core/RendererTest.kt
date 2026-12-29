@@ -135,4 +135,79 @@ class RendererTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `renderTrack applies trim fade and normalize`() {
+        val dir = tempDir()
+        try {
+            val input = File(dir, "in.wav")
+            val output = File(dir, "out.wav")
+            Dsp.writeWav(input, ShortArray(44100) { 4000 }, 44100, 1)
+            Renderer.renderTrack(
+                input,
+                output,
+                EffectChain.EMPTY,
+                trimStartMs = 0,
+                trimEndMs = 500,
+                fadeInMs = 10,
+                fadeOutMs = 0,
+                normalize = true,
+            )
+            val wav = Dsp.readWav(output)
+            assertThat(wav.samples.size).isEqualTo(22050)
+            assertThat(wav.samples[0]).isEqualTo(0)
+            val target = 10.0.pow(EditOps.NORMALIZE_TARGET_DB / 20.0) * 32768.0
+            assertThat(wav.samples.maxOf { abs(it.toInt()) }.toDouble()).isWithin(2.0).of(target)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `renderMix honors trim offset and normalize`() {
+        val dir = tempDir()
+        try {
+            val trimmed = File(dir, "trim.wav")
+            val shifted = File(dir, "shift.wav")
+            val quiet = File(dir, "quiet.wav")
+            Dsp.writeWav(trimmed, ShortArray(44100) { 8000 }, 44100, 1)
+            Dsp.writeWav(shifted, ShortArray(1000) { 9000 }, 44100, 1)
+            Dsp.writeWav(quiet, ShortArray(2000) { 1000 }, 44100, 1)
+
+            val trimOut = File(dir, "trim-mix.wav")
+            Renderer.renderMix(
+                listOf(MixInput(trimmed, trimEndMs = 100)),
+                master = null,
+                output = trimOut,
+            )
+            val trimWav = Dsp.readWav(trimOut)
+            assertThat(trimWav.samples.size).isEqualTo(4410 * 2)
+
+            val shiftOut = File(dir, "shift-mix.wav")
+            Renderer.renderMix(
+                listOf(MixInput(shifted, offsetMs = 100)),
+                master = null,
+                output = shiftOut,
+            )
+            val shiftWav = Dsp.readWav(shiftOut)
+            val pad = 4410
+            assertThat(shiftWav.samples.size).isEqualTo((pad + 1000) * 2)
+            assertThat((0 until pad * 2).all { shiftWav.samples[it].toInt() == 0 }).isTrue()
+            assertThat(abs(shiftWav.samples[pad * 2].toInt())).isGreaterThan(0)
+
+            val normOut = File(dir, "norm-mix.wav")
+            Renderer.renderMix(
+                listOf(MixInput(quiet, normalize = true)),
+                master = null,
+                output = normOut,
+            )
+            val normWav = Dsp.readWav(normOut)
+            // Constant-power pan at center scales each channel by cos(45°) = 1/sqrt(2).
+            val target = 10.0.pow(EditOps.NORMALIZE_TARGET_DB / 20.0) * 32768.0 / kotlin.math.sqrt(2.0)
+            val peak = (0 until 2000).maxOf { abs(normWav.samples[it * 2].toInt()) }
+            assertThat(peak.toDouble()).isWithin(2.0).of(target)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

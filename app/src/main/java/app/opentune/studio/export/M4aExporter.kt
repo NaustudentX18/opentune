@@ -18,7 +18,11 @@ class M4aExporter : AudioExporter {
     override val format = ExportFormat.M4A
 
     override fun export(input: File, output: File) {
-        exportStream(input, output)
+        exportStream(input, output, bitrate = 192_000)
+    }
+
+    fun export(input: File, output: File, bitrate: Int) {
+        exportStream(input, output, bitrate = bitrate)
     }
 
     companion object {
@@ -27,21 +31,43 @@ class M4aExporter : AudioExporter {
          * read in chunks and fed to the encoder without ever holding the
          * whole PCM in memory. Avoids OOM on long takes (minutes+).
          */
-        fun exportStream(input: File, output: File, chunkSamples: Int = 64 * 1024) {
+        fun exportStream(
+            input: File,
+            output: File,
+            bitrate: Int = 192_000,
+            chunkSamples: Int = 64 * 1024,
+        ) {
             require(input.isFile) { "Input file does not exist: ${input.name}" }
             val sampleRate = Dsp.wavSampleRate(input)
             val channels = Dsp.wavChannels(input).coerceIn(1, 2)
             val dataOffset = Dsp.wavDataOffset(input)
             val dataLen = Dsp.wavDataLength(input).toLong()
+            require(dataLen > 0) { "Cannot export empty audio: ${input.name} has no samples" }
             output.parentFile?.mkdirs()
-            encodeWithSource(PcmFileSource(input, dataOffset, dataLen, 2 * channels), sampleRate, channels, output)
+            val frameBytes = 2 * channels
+            val chunkBytes = (chunkSamples.coerceAtLeast(1) * frameBytes).coerceAtLeast(frameBytes)
+            encodeWithSource(
+                PcmFileSource(input, dataOffset, dataLen, frameBytes),
+                sampleRate,
+                channels,
+                output,
+                bitrate,
+                chunkBytes,
+            )
         }
 
         /** Core encoder loop: feed [src] chunk-by-chunk into AAC, mux to [output]. */
-        private fun encodeWithSource(src: PcmSource, sampleRate: Int, channels: Int, output: File) {
+        private fun encodeWithSource(
+            src: PcmSource,
+            sampleRate: Int,
+            channels: Int,
+            output: File,
+            bitrate: Int,
+            chunkBytes: Int,
+        ) {
             val muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels)
-            fmt.setInteger(MediaFormat.KEY_BIT_RATE, 192000)
+            fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             fmt.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
             val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
@@ -60,7 +86,7 @@ class M4aExporter : AudioExporter {
                         if (inIndex >= 0) {
                             val buf = codec.getInputBuffer(inIndex)!!
                             buf.clear()
-                            val chunk = src.next(buf.capacity())
+                            val chunk = src.next(minOf(buf.capacity(), chunkBytes))
                             if (chunk != null && chunk.isNotEmpty()) {
                                 buf.put(chunk)
                                 codec.queueInputBuffer(inIndex, 0, chunk.size, offset, 0)
