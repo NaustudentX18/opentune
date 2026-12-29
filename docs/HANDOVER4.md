@@ -32,7 +32,7 @@ Rename confirm taps did nothing for a long debugging cycle. **Root cause: the so
 
 ## 3. Environment (unchanged, do not reinstall)
 
-- Android SDK `~/Android/Sdk` (platform android-35, build-tools 35.0.0/34.0.0, platform-tools, emulator 37.3.10), AVD `test` (pixel_5, android-35 google_apis x86_664 x86_64).
+- Android SDK `~/Android/Sdk` (platform android-35, build-tools 35.0.0/34.0.0, platform-tools, emulator 37.3.10), AVD `test` (pixel_5, android-35 google_apis x86_64).
 - Builds need `export JAVA_HOME=$(dirname $(dirname $(readlink -f $(which java))))` and `export ANDROID_HOME=~/Android/Sdk`.
 - Gradle Kotlin daemon prints benign RMI/"Daemon compilation failed: null" errors and falls back — ignore.
 - Disk tight (~15 GB free). Clean build dirs before big downloads.
